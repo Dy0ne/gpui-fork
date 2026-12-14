@@ -39,7 +39,9 @@ Windows, and uploads each platform's images as a `visual-scenes-<os>` artifact. 
 New and removed images are reported without failing. The job summary lists every difference
 along with each platform's commit and runner image, since a runner image update can change
 pixels without any change to GPUI. The `visual-report` artifact holds `report.json` and the
-baseline, current and difference images behind every failure.
+baseline, current and difference images behind each comparison failure. Invariant failures
+have a separate `visual-invariants-<os>` artifact with the expected and actual images and,
+when their dimensions match, the difference image.
 
 The baseline changes only when someone promotes a run's images. After checking a run's
 differences, start the Visual workflow by hand with `promote_run` set to that run's ID, which
@@ -47,7 +49,8 @@ the run's summary names. Every run uploads the baseline it compared against as i
 `visual-baseline` artifact, kept for a week, so the baseline lives on as long as the daily run
 keeps running. If every copy has expired, the images of the newest run that passed become the
 baseline, since they matched the baseline of their day; those are kept for 30 days. Before the
-first baseline exists, a run in which every platform rendered becomes the baseline.
+first baseline exists, the workflow saves the images only if every platform passes its tests
+and renders. The job summary and `report.md` say whether the upload succeeded.
 
 To compare two sets of images locally, put each platform's directory under one directory per
 set and run:
@@ -57,6 +60,24 @@ cargo run -p gpui_visual_tests --release --bin compare_scenes -- --baseline DIR 
 ```
 
 `compare_scenes` doesn't need the `test-support` feature, so it builds without GPUI.
+
+## The site
+
+After each run on main, the Visual workflow publishes a site to GitHub Pages, at
+<https://zed-industries.github.io/gpui/>. It shows:
+
+- The runs whose reports are still kept, with charts of failing findings per run and of how
+  much the platforms differ from each other, averaged over all images.
+- Each run's findings, with the baseline, current and difference images side by side, as a
+  swipe, blinking, or as a difference computed in the browser at a tolerance you choose.
+- The newest images and the baseline images, by scene, and a view that compares any image
+  between any two platforms or with the baseline.
+
+`.github/scripts/visual-site.sh` builds the site from the pages in `site/` and the artifacts of
+the runs on main that GitHub still keeps. Older runs keep only their `report.json` once the
+site holds 600 MB of images. To try the pages locally, run the script with `GH_TOKEN` and
+`GITHUB_REPOSITORY` set, and serve the directory it wrote, for example with
+`python3 -m http.server`.
 
 ## Invariant tests
 
