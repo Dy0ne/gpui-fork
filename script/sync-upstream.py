@@ -1,73 +1,50 @@
 #!/usr/bin/env python3
-"""Track Zed's release channels in this fork.
+"""Track the standalone GPUI repository in this fork.
 
-Zed cuts a release branch `vX.Y.x` from `main` every week. Its first tag is
-`vX.Y.0-pre` (preview); fixes are cherry-picked and tagged `vX.Y.N-pre`, and a
-week later the line ships as stable `vX.Y.N`. Stable and preview tags live on
-those release branches, not on Zed's `main`. This fork mirrors the channels:
+  nightly       <- GPUI main
+  preview       <- newest vX.Y.Z-pre, if GPUI publishes one
+  main          <- newest vX.Y.Z release
+  experimental  <- nightly        (manual only)
+  liquid-glass  <- experimental   (manual only)
 
-  nightly  <- Zed main
-  preview  <- newest vX.Y.Z-pre tag   (fork patches normally land here)
-  main     <- newest vX.Y.Z tag; before taking a new stable, preview is merged as
-              of just before it took the next minor's -pre, so fork patches reach
-              stable the same way Zed's own fixes do
-
-Hotfixes for stable go on main and are merged back into preview by hand.
-
-Downstream branches hold fork features and are fed from another local branch, not from upstream,
-only when asked for (CI never merges them on its own):
-
-  experimental  <- nightly        (fork features are developed here)
-  liquid-glass  <- experimental   (stable line of the liquid glass work)
-
-Upstream history comes in through `git filter-repo` "streams", one per
-script/upstream-paths/*.txt. filter-repo is deterministic, so re-filtering a
-newer Zed yields the same hashes for old commits and merging keeps working.
-NEVER edit an existing stream file: that rewrites every hash in the stream. To
-carry another upstream path, add a new stream file.
-
-Refs in this repo:
-  refs/zed/<stream>/main, refs/zed/<stream>/tags/<tag>  filtered upstream, per stream
-  tags zed-<tag>                                          same commits as refs/zed/<first stream>/tags/<tag>
-  tags vX.Y.Z[-pre][-fork.N]                              fork releases, created by `tag`
-
-Channel branches share one fork-only root commit (the first-parent root of each branch,
-upstream always comes in as a second parent); a missing channel branch is recreated from it.
+The first update of each legacy channel uses its last filtered Zed merge parent
+as the three-way base. We keep both histories. Never change an existing stream
+file, refs/zed/* or zed-* tags. GPUI imports use refs/gpui/10-gpui/{main,tags/*}
+and immutable gpui-v* tags, separate from fork releases vX.Y.Z[-pre][-fork.N].
 
 Usage:
-  script/sync-upstream.py fetch                       refresh the Zed clone and refs/zed/*
+  script/sync-upstream.py fetch                       refresh the GPUI clone and refs/gpui/*
   script/sync-upstream.py update [--no-fetch] [BRANCH...]
-                                                      merge upstream into nightly, preview, main (default: these
-                                                      three), or a downstream branch's source into it
-  script/sync-upstream.py update --to TAG BRANCH      merge a specific upstream release instead of the newest
+                                                      merge the three channels by default
+  script/sync-upstream.py update --to TAG BRANCH      select a preview or stable tag
   script/sync-upstream.py status                      show what each branch is based on
-  script/sync-upstream.py tag [--no-verify]           check, test and tag the current branch as a fork release
+  script/sync-upstream.py tag [--no-verify]           check, test and tag a fork release
 
-Env: ZED_UPSTREAM  unfiltered Zed clone (default ../zed-upstream, cloned if missing)
+Env: GPUI_UPSTREAM  unfiltered GPUI clone (default ../gpui-upstream, cloned if missing)
 """
 
 import argparse
-import glob
 import os
 import re
-import shutil
 import subprocess
 import sys
+import tempfile
 
 FORK = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPT = os.path.join(FORK, "script")
-UPSTREAM_URL = "https://github.com/zed-industries/zed.git"
-UPSTREAM_TAGS = ("refs/tags/v*:refs/tags/v*", "refs/tags/gpui-v*:refs/tags/gpui-v*")
+UPSTREAM_URL = "https://github.com/zed-industries/gpui.git"
+STREAM = "10-gpui"
+REFS = f"refs/gpui/{STREAM}"
 # Commit hashes are only stable across runs of the same filter-repo release, so every machine
 # (and CI) must run this one. `git filter-repo --version` prints this for 2.47.0.
 FILTER_REPO_VERSION = "a40bce548d2c"
 GENERATED = ("Cargo.toml", "Cargo.lock")
 VERSION_RE = re.compile(r"^v(\d+)\.(\d+)\.(\d+)(-pre)?$")
-# channel branch -> whether it follows -pre tags (None: follows Zed main)
+# channel branch -> whether it follows -pre tags (None: follows GPUI main)
 CHANNELS = {"nightly": None, "preview": True, "main": False}
 # downstream branch -> the local branch it merges from, in update order
 DOWNSTREAM = {"experimental": "nightly", "liquid-glass": "experimental"}
-GENERATED_FROM_RE = re.compile(r"zed-industries/zed@([0-9a-f]{40})")
+GENERATED_FROM_RE = re.compile(r"zed-industries/gpui@([0-9a-f]{40})")
 
 
 def run(*cmd, cwd=FORK, check=True):
@@ -96,11 +73,7 @@ def is_ancestor(a, b):
 
 
 def upstream_dir():
-    return os.path.abspath(os.environ.get("ZED_UPSTREAM", os.path.join(FORK, "..", "zed-upstream")))
-
-
-def streams():
-    return [os.path.basename(p)[: -len(".txt")] for p in sorted(glob.glob(f"{SCRIPT}/upstream-paths/*.txt"))]
+    return os.path.abspath(os.environ.get("GPUI_UPSTREAM", os.path.join(FORK, "..", "gpui-upstream")))
 
 
 def parse_version(tag):
@@ -108,22 +81,22 @@ def parse_version(tag):
     return (int(m[1]), int(m[2]), int(m[3]), bool(m[4])) if m else None
 
 
-def zed_tags(pre):
+def gpui_tags(pre):
     """Upstream release tags of one channel, as {tag: version}."""
-    refs = git("for-each-ref", "--format=%(refname:strip=4)", f"refs/zed/{streams()[0]}/tags")
+    refs = git("for-each-ref", "--format=%(refname:strip=4)", f"{REFS}/tags")
     versions = {name: parse_version(name) for name in refs.splitlines()}
     return {name: v for name, v in versions.items() if v and v[3] == pre}
 
 
-def latest_zed_tag(pre):
-    tags = zed_tags(pre)
+def latest_gpui_tag(pre):
+    tags = gpui_tags(pre)
     return max(tags, key=tags.get) if tags else None
 
 
 def based_on(branch, pre):
     """Newest upstream release tag of the channel merged into `branch`."""
-    names = git("tag", "--merged", branch, "--list", "zed-v*").splitlines()
-    versions = {n[len("zed-") :]: parse_version(n[len("zed-") :]) for n in names}
+    names = git("tag", "--merged", branch, "--list", "gpui-v*").splitlines()
+    versions = {n[len("gpui-") :]: parse_version(n[len("gpui-") :]) for n in names}
     versions = {name: v for name, v in versions.items() if v and v[3] == pre}
     return max(versions, key=versions.get) if versions else None
 
@@ -152,52 +125,48 @@ def fetch():
     if not os.path.isdir(os.path.join(upstream, ".git")):
         print(f"cloning {UPSTREAM_URL} into {upstream} ...")
         run("git", "clone", "--single-branch", "--branch", "main", "--no-tags", UPSTREAM_URL, upstream)
+    origin = git("config", "--get", "remote.origin.url", cwd=upstream).removesuffix(".git")
+    if origin not in (UPSTREAM_URL.removesuffix(".git"), "git@github.com:zed-industries/gpui"):
+        sys.exit(f"{upstream}: expected origin {UPSTREAM_URL}; use a separate GPUI_UPSTREAM clone")
+    if git("branch", "--show-current", cwd=upstream) != "main":
+        sys.exit(f"{upstream}: expected the GPUI clone to be on main")
     git("pull", "--quiet", "--ff-only", "--no-tags", "origin", "main", cwd=upstream)
-    git("fetch", "--quiet", "--no-tags", "origin", *UPSTREAM_TAGS, cwd=upstream)
-    print(f"upstream: zed@{git('rev-parse', '--short', 'main', cwd=upstream)}")
+    git("fetch", "--quiet", "--no-tags", "origin", "refs/tags/v*:refs/tags/v*", cwd=upstream)
+    print(f"upstream: gpui@{git('rev-parse', '--short', 'main', cwd=upstream)}")
 
-    work = upstream + ".filter-work"
-    for stream in streams():
-        shutil.rmtree(work, ignore_errors=True)
+    with tempfile.TemporaryDirectory() as work:
         git("clone", "--quiet", "--bare", "--no-local", upstream, work)
-        # --preserve-commit-hashes: by default filter-repo rewrites hashes quoted in commit messages
-        # ("This reverts commit ..."), which makes the result depend on which refs were filtered
+        # Keep hashes in commit messages independent of the set of fetched tags.
         git(
             "filter-repo", "--quiet", "--preserve-commit-hashes",
-            "--paths-from-file", f"{SCRIPT}/upstream-paths/{stream}.txt",
+            "--paths-from-file", f"{SCRIPT}/upstream-paths/{STREAM}.txt",
             cwd=work,
         )
         git(
             "fetch", "--quiet", "--no-tags", "--prune", work,
-            f"+refs/heads/main:refs/zed/{stream}/main",
-            f"+refs/tags/*:refs/zed/{stream}/tags/*",
+            f"+refs/heads/main:{REFS}/main",
+            f"refs/tags/v*:{REFS}/tags/v*",
         )
-        print(f"stream {stream}: refs/zed/{stream}/main = {git('rev-parse', '--short', f'refs/zed/{stream}/main')}")
-    shutil.rmtree(work, ignore_errors=True)
 
     existing = dict(
-        line.split() for line in git("for-each-ref", "--format=%(refname:strip=2) %(objectname)", "refs/tags/zed-*").splitlines()
+        line.split() for line in git("for-each-ref", "--format=%(refname:strip=2) %(objectname)", "refs/tags/gpui-*").splitlines()
     )
     created, rewritten = [], []
-    refs = git("for-each-ref", "--format=%(refname:strip=4) %(objectname) %(*objectname)", f"refs/zed/{streams()[0]}/tags")
+    refs = git("for-each-ref", "--format=%(refname:strip=4) %(objectname) %(*objectname)", f"{REFS}/tags")
     for line in refs.splitlines():
         name, obj, *peeled = line.split()
-        commit, tag = (peeled[0] if peeled else obj), f"zed-{name}"
+        if not parse_version(name):
+            continue
+        commit, tag = (peeled[0] if peeled else obj), f"gpui-{name}"
         if tag not in existing:
             created.append(f"create refs/tags/{tag} {commit}")
         elif existing[tag] != commit:
             rewritten.append(tag)
+    if rewritten:
+        sys.exit(f"filtered commits no longer match existing gpui-* tags: {', '.join(rewritten[:10])}")
     if created:
         subprocess.run(["git", "update-ref", "--stdin"], input="\n".join(created) + "\n", text=True, cwd=FORK, check=True)
-    print(f"zed-* tags: {len(created)} new, {len(existing) + len(created)} total")
-    if rewritten:
-        # either upstream moved a release tag, or filtering stopped being deterministic (different
-        # filter-repo, edited stream file); merging now could duplicate the whole history
-        sys.exit(
-            f"filtered commits no longer match existing zed-* tags: {', '.join(rewritten[:10])}"
-            + (" ..." if len(rewritten) > 10 else "")
-            + "\nIf upstream really moved these tags, delete the local zed-* tags and fetch again."
-        )
+    print(f"gpui-* tags: {len(created)} new, {len(existing) + len(created)} total")
 
 
 def regenerate(upstream_rev):
@@ -205,12 +174,33 @@ def regenerate(upstream_rev):
     # resolving prunes the copied upstream Cargo.lock down to our dependency graph
     result = run("cargo", "metadata", "--format-version", "1", check=False)
     if result.returncode:
-        print(f"warning: cargo metadata failed, Cargo.lock left unpruned:\n{result.stderr[-2000:]}")
+        sys.exit(f"cargo metadata failed; not committing the generated files:\n{result.stderr[-2000:]}")
     git("add", *GENERATED)
+
+
+def migrate(ref, message):
+    """Join the two filtered histories without treating all the shared files as new."""
+    parents = git("log", "--first-parent", "--merges", "-1", "--format=%P",
+                  "--grep=^Merge [Zz]ed ", "HEAD").split()
+    if len(parents) != 2:
+        sys.exit("cannot identify the last filtered Zed parent; migrate this branch by hand")
+    # The old parent includes Zed-only crates that must disappear. A three-way
+    # merge keeps fork-only files and refuses to overwrite conflicting edits.
+    result = git("merge-tree", "--write-tree", f"--merge-base={parents[1]}", "HEAD", ref, check=False)
+    if result.returncode:
+        sys.exit(f"GPUI migration stopped before changing files:\n{result.stdout}{result.stderr}")
+    tree = result.stdout.splitlines()[0]
+    git("merge", "--allow-unrelated-histories", "--no-ff", "--no-commit", "-s", "ours", "-m", message, ref)
+    git("read-tree", "-m", "-u", "HEAD", tree)
 
 
 def merge(ref, message, upstream_rev):
     args = ["merge", "--no-ff", "--no-commit", "-m", message]
+    if ref.startswith(f"{REFS}/") and "zed-industries/zed@" in git("show", "HEAD:Cargo.toml", check=False).stdout:
+        migrate(ref, message)
+        regenerate(upstream_rev)
+        git("commit", "--quiet", "--no-edit")
+        return
     if not git_ok("merge-base", "HEAD", ref):
         args.append("--allow-unrelated-histories")
     result = git(*args, ref, check=False)
@@ -231,34 +221,36 @@ def merge(ref, message, upstream_rev):
 
 def preview_cut(stable):
     """Newest commit on preview's first-parent line before it merged a -pre tag newer than `stable`'s minor."""
-    if not ref_exists("refs/heads/preview"):
+    if not ref_exists("refs/heads/preview") or not based_on("preview", pre=True):
         return None
     line = git("rev-list", "--first-parent", "preview").splitlines()  # newest first
     position = {commit: i for i, commit in enumerate(line)}
     cut = 0
-    for tag, version in zed_tags(pre=True).items():
-        if version[:2] <= parse_version(stable)[:2] or not is_ancestor(f"zed-{tag}", "preview"):
+    for tag, version in gpui_tags(pre=True).items():
+        if version[:2] <= parse_version(stable)[:2] or not is_ancestor(f"gpui-{tag}", "preview"):
             continue
         # first-parent commits containing the tag, newest first; the last one is the merge that took it
-        containing = git("rev-list", "--first-parent", "--ancestry-path", f"zed-{tag}..preview").splitlines()
+        containing = git("rev-list", "--first-parent", "--ancestry-path", f"gpui-{tag}..preview").splitlines()
         if containing:
             cut = max(cut, position[containing[-1]] + 1)
-    return line[cut] if cut < len(line) else None
+    if cut < len(line) and based_on(line[cut], pre=True):
+        return line[cut]
+    return None
 
 
 def update_branch(branch, target=None):
     pre = CHANNELS[branch]
     if pre is None:
         target, upstream_rev = "main", "main"
-        label = f"Zed main @ {git('rev-parse', '--short', 'main', cwd=upstream_dir())}"
+        label = f"GPUI main @ {git('rev-parse', '--short', 'main', cwd=upstream_dir())}"
     else:
-        if target is not None and target not in zed_tags(pre):
+        if target is not None and target not in gpui_tags(pre):
             sys.exit(f"{target} is not an upstream {'-pre' if pre else 'stable'} tag")
-        target = target or latest_zed_tag(pre)
+        target = target or latest_gpui_tag(pre)
         if target is None:
             print(f"{branch}: no upstream {'-pre' if pre else 'stable'} tag found, skipping")
             return
-        upstream_rev, label = f"refs/tags/{target}", f"zed {target}"
+        upstream_rev, label = f"refs/tags/{target}", f"GPUI {target}"
 
     if not ref_exists(f"refs/heads/{branch}"):
         root = fork_root()
@@ -268,15 +260,14 @@ def update_branch(branch, target=None):
     git("checkout", "--quiet", branch)
 
     merges = []
-    if branch == "main":
+    if branch == "main" and based_on("main", pre=False):
         cut = preview_cut(target)
         if cut and not is_ancestor(cut, "HEAD"):
             merges.append((cut, f"Merge preview into main for {label}"))
-    multi_stream = len(streams()) > 1
-    for stream in streams():
-        ref = f"refs/zed/{stream}/main" if target == "main" else f"refs/zed/{stream}/tags/{target}"
-        if ref_exists(ref) and not is_ancestor(ref, "HEAD"):
-            merges.append((ref, f"Merge {label} into {branch}" + (f" [{stream}]" if multi_stream else "")))
+    ref = f"{REFS}/main" if target == "main" else f"{REFS}/tags/{target}"
+    if not ref_exists(ref):
+        sys.exit(f"{ref} not fetched; run script/sync-upstream.py fetch first")
+    merges.append((ref, f"Merge {label} into {branch}"))
 
     changed = False
     for ref, message in merges:
@@ -287,8 +278,9 @@ def update_branch(branch, target=None):
         merge(ref, message, upstream_rev)
         print(f"{branch}: {message}")
         changed = True
-    # Zed's manifest and lock can change between releases even when our paths don't
-    regenerate(upstream_rev)
+    # GPUI's manifest and lock can change between releases even when our paths don't
+    if not changed:
+        regenerate(upstream_rev)
     if not git_ok("diff", "--cached", "--quiet"):
         git("commit", "--quiet", "-m", f"Regenerate workspace manifest for {label}")
         print(f"{branch}: regenerated workspace manifest for {label}")
@@ -301,7 +293,7 @@ def generated_from(ref):
     """The upstream commit that `ref`'s Cargo.toml was generated from."""
     m = GENERATED_FROM_RE.search(git("show", f"{ref}:Cargo.toml"))
     if not m:
-        sys.exit(f"{ref}:Cargo.toml has no @generated header; run script/gen-workspace-manifest.py there first")
+        sys.exit(f"{ref}:Cargo.toml has no GPUI @generated header; migrate the source branch first")
     return m[1]
 
 
@@ -344,28 +336,31 @@ def update(branches, no_fetch, to):
 
 
 def status():
-    upstream_main = f"refs/zed/{streams()[0]}/main"
+    upstream_main = f"{REFS}/main"
     for branch, pre in CHANNELS.items():
         if not ref_exists(f"refs/heads/{branch}"):
             print(f"{branch:8} (missing)")
             continue
         if pre is None:
             if not ref_exists(upstream_main):
-                print(f"{branch:8} Zed main, {upstream_main} not fetched")
+                print(f"{branch:8} GPUI main, {upstream_main} not fetched")
                 continue
             behind = git("rev-list", "--count", f"{branch}..{upstream_main}")
-            print(f"{branch:8} Zed main, {behind} upstream commits not merged")
+            print(f"{branch:8} GPUI main, {behind} upstream commits not merged")
             continue
-        current, latest = based_on(branch, pre), latest_zed_tag(pre)
+        current, latest = based_on(branch, pre), latest_gpui_tag(pre)
         fork_tags = git("tag", "--points-at", branch, "--list", "v*").split()
         if latest is None:
-            state = "upstream tags not fetched"
+            state = "no matching upstream tag" if ref_exists(upstream_main) else "upstream tags not fetched"
         else:
             state = "up to date" if current == latest else f"behind (latest {latest})"
-        print(f"{branch:8} zed {current or '-'}, {state}, fork tag at HEAD: {', '.join(fork_tags) or '-'}")
+        print(f"{branch:8} GPUI {current or '-'}, {state}, fork tag at HEAD: {', '.join(fork_tags) or '-'}")
     for branch, source in DOWNSTREAM.items():
         if not ref_exists(f"refs/heads/{branch}"):
             print(f"{branch:8} (missing)")
+            continue
+        if not ref_exists(f"refs/heads/{source}"):
+            print(f"{branch:8} source {source} missing")
             continue
         behind = git("rev-list", "--count", f"{branch}..{source}")
         print(f"{branch:8} {behind} commits of {source} not merged")
@@ -392,8 +387,8 @@ def tag(verify):
             print(f"$ {' '.join(cmd)}")
             if subprocess.run(cmd, cwd=FORK).returncode:
                 sys.exit(f"`{' '.join(cmd)}` failed; not tagging")
-    zed_commit = git("rev-parse", "--short", f"zed-{base}")
-    git("tag", "-a", name, "-m", f"gpui-fork {name}\n\nBased on zed {base} (filtered {zed_commit}).")
+    gpui_commit = git("rev-parse", "--short", f"gpui-{base}")
+    git("tag", "-a", name, "-m", f"gpui-fork {name}\n\nBased on GPUI {base} (filtered {gpui_commit}).")
     print(f"tagged {name} on {branch}; publish with `git push origin {name}`")
 
 

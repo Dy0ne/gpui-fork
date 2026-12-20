@@ -1,57 +1,60 @@
 # GPUI (standalone fork)
 
 > [!NOTE]
-> This is an **unofficial fork** of [GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui), the UI framework built by Zed Industries for the [Zed](https://zed.dev) editor. It is not affiliated with or endorsed by Zed Industries.
+> This is an **unofficial fork** of [GPUI](https://github.com/zed-industries/gpui), the UI framework built by Zed Industries for the [Zed](https://zed.dev) editor. It is not affiliated with or endorsed by Zed Industries.
 >
-> The `gpui` / `gpui_*` crates and the internal Zed crates they depend on were extracted from [zed-industries/zed](https://github.com/zed-industries/zed) **with their full git history**, so upstream changes can keep being merged. Code is unchanged from upstream except where noted in the git log; compare any release against its upstream base with `git diff zed-<tag> <tag>`.
+> This fork now syncs directly from [zed-industries/gpui](https://github.com/zed-industries/gpui). The earlier history extracted from the Zed monorepo and its `zed-*` tags are preserved. Compare a new release against its filtered upstream base with `git diff gpui-<tag> <tag>`.
 
 ## About this fork
 
 ### Branches
 
-The channel branches follow Zed's release channels; the fork's own features flow downstream from `nightly`:
+The channel branches track standalone GPUI; the fork's own features flow downstream from `nightly`:
 
 | Branch         | Tracks                                    | Use it for                                                    |
 | -------------- | ----------------------------------------- | ------------------------------------------------------------- |
-| `main`         | newest Zed stable release (`vX.Y.Z`)      | apps — the default                                            |
-| `preview`      | newest Zed preview release (`vX.Y.Z-pre`) | trying the next release early; fork patches land here first   |
-| `nightly`      | Zed `main`                                | catching upstream breakage early; may be unstable             |
+| `main`         | newest GPUI release (`vX.Y.Z`)            | apps — the default                                            |
+| `preview`      | GPUI `vX.Y.Z-pre` tags, when available    | trying the next release early; fork patches land here first   |
+| `nightly`      | GPUI `main`                               | catching upstream breakage early; may be unstable             |
 | `experimental` | `nightly` + the fork's features, by hand  | developing [liquid glass](#liquid-glass) and other features   |
 | `liquid-glass` | `experimental`, promoted by hand          | the stable line of liquid glass — use this to build on it     |
 
-`nightly` is synced automatically every hour, `preview` every day and `main` every three days, each only after it builds and its tests pass. `experimental` and `liquid-glass` are merged by hand.
+`nightly` is synced automatically every hour, `preview` every day and `main` every three days, each only after it builds and its tests pass. GPUI currently publishes stable releases, not Zed's weekly previews. Until a matching `-pre` tag exists, `preview` keeps its last Zed snapshot. `experimental` and `liquid-glass` are merged by hand.
+
+For local sync, use Python 3.11+, Git 2.42+ and git-filter-repo 2.47.0. `script/sync-upstream.py update` fetches GPUI into `../gpui-upstream` (override with `GPUI_UPSTREAM`) and merges the channels. `script/sync-upstream.py update experimental liquid-glass` then promotes the changes downstream. Run `script/sync-upstream.py status` to inspect the result. The standalone import uses a new path filter (`10-gpui.txt`); do not edit the historical `00-base.txt` filter.
 
 ### Tags
 
 | Tag                            | Meaning                                                                     |
 | ------------------------------ | --------------------------------------------------------------------------- |
-| `zed-vX.Y.Z`, `zed-vX.Y.Z-pre` | Zed's own release, filtered to the crates in this repo. Pure upstream code. |
-| `vX.Y.Z`, `vX.Y.Z-pre`         | Fork release built on that Zed release, checked and tested before tagging.  |
-| `vX.Y.Z-fork.N`                | Later fork-only fixes on the same Zed base.                                 |
+| `gpui-vX.Y.Z`                  | Standalone GPUI release filtered to the paths in this repo.                 |
+| `zed-vX.Y.Z`, `zed-vX.Y.Z-pre` | Historical filtered Zed releases.                                           |
+| `vX.Y.Z`, `vX.Y.Z-pre`         | Fork release built on that GPUI release, checked and tested before tagging.  |
+| `vX.Y.Z-fork.N`                | Later fork-only fixes on the same GPUI base.                                 |
 
-If two `zed-*` tags point at the same commit, nothing in GPUI changed between those Zed releases.
+GPUI has its own version sequence: `v0.3.0` is a standalone GPUI release, not a downgrade to an earlier Zed version.
 
 ### Using it
 
-Pin a fork release tag:
+Use the stable branch, or pin an existing fork release tag for reproducible builds:
 
 ```toml
 [dependencies]
-gpui = { git = "https://github.com/dy0ne/gpui-fork", tag = "v1.24.3" }
-gpui_platform = { git = "https://github.com/dy0ne/gpui-fork", tag = "v1.24.3", features = ["font-kit", "wayland", "x11"] }
+gpui = { git = "https://github.com/dy0ne/gpui-fork", branch = "main" }
+gpui_platform = { git = "https://github.com/dy0ne/gpui-fork", branch = "main", features = ["font-kit", "wayland", "x11"] }
 ```
 
 or a local checkout: `gpui = { path = "../gpui-fork/crates/gpui" }`.
 
-Both crates come from the same repository on purpose: Cargo clones a git dependency once per URL + `tag`/`rev`/`branch` and finds each package in it by name, so `gpui_platform` resolves to the same checkout and links against that same `gpui`. **Always use the same `tag` for every crate from this repo.** Mixing references (e.g. `tag = "v1.24.3"` for `gpui` and `branch = "main"` for `gpui_platform`) checks the repo out twice and builds two copies of `gpui`, which fails with errors like ``expected `gpui::App`, found `gpui::App` ``.
+Both crates come from the same repository on purpose: Cargo clones a git dependency once per URL + `tag`/`rev`/`branch` and finds each package in it by name, so `gpui_platform` resolves to the same checkout and links against that same `gpui`. **Always use the same Git reference for every crate from this repo.** Mixing references (e.g. `branch = "main"` for `gpui` and `branch = "nightly"` for `gpui_platform`) checks the repo out twice and builds two copies of `gpui`, which fails with errors like ``expected `gpui::App`, found `gpui::App` ``.
 
-In a workspace, declare them once so the tag lives in a single place:
+In a workspace, declare them once so the reference lives in a single place:
 
 ```toml
 # your workspace's root Cargo.toml
 [workspace.dependencies]
-gpui = { git = "https://github.com/dy0ne/gpui-fork", tag = "v1.24.3" }
-gpui_platform = { git = "https://github.com/dy0ne/gpui-fork", tag = "v1.24.3", features = ["font-kit", "wayland", "x11"] }
+gpui = { git = "https://github.com/dy0ne/gpui-fork", branch = "main" }
+gpui_platform = { git = "https://github.com/dy0ne/gpui-fork", branch = "main", features = ["font-kit", "wayland", "x11"] }
 
 # each member crate's Cargo.toml
 [dependencies]
@@ -59,7 +62,7 @@ gpui.workspace = true
 gpui_platform.workspace = true
 ```
 
-Cargo applies `[patch.crates-io]` only from the top-level workspace. This repo patches several crates with Zed's forks (`async-task`, `calloop`, `async-process`, `khronos-egl`, …), so **copy the `[patch.crates-io]` section of this repo's `Cargo.toml`, at the tag you depend on, into your own workspace's `Cargo.toml`**. Without it you get the crates.io versions, which may fail to compile or behave differently. To match upstream builds exactly, also copy the `rustflags` and `[env]` from `.cargo/config.toml`.
+Cargo only applies `[patch.crates-io]` at the workspace root. If the revision you use has that section (notably on legacy Zed releases), copy it into your workspace. Check `.cargo/config.toml` at the same revision for target settings such as `MACOSX_DEPLOYMENT_TARGET`.
 
 ### Liquid glass
 

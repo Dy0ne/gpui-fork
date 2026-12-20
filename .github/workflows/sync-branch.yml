@@ -45,31 +45,23 @@ jobs:
             fi
           done
           echo "BEFORE=$(git rev-parse --verify --quiet "refs/heads/$BRANCH" || true)" >> "$GITHUB_ENV"
-          echo "ZED_UPSTREAM=$HOME/zed-upstream" >> "$GITHUB_ENV"
+          echo "GPUI_UPSTREAM=$HOME/gpui-upstream" >> "$GITHUB_ENV"
           echo "DAY=$(date -u +%Y-%m-%d)" >> "$GITHUB_ENV"
 
       - name: Install git-filter-repo
         # must match FILTER_REPO_VERSION in script/sync-upstream.py, or hashes change
         run: pipx install "git-filter-repo==$FILTER_REPO_VERSION"
 
-      - name: Restore Zed clone
+      - name: Restore GPUI clone
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
-          path: ~/zed-upstream
-          key: zed-upstream-${{ env.DAY }}
-          restore-keys: zed-upstream-
+          path: ~/gpui-upstream
+          key: gpui-upstream-${{ env.DAY }}
+          restore-keys: gpui-upstream-
 
-      - name: Update the Zed clone
-        # downstream branches don't fetch through the script, but regenerating their manifest
-        # reads the upstream revision their source was generated from
+      - name: Fetch GPUI for downstream manifest generation
         if: inputs.branch == 'experimental' || inputs.branch == 'liquid-glass'
-        run: |
-          if [ -d "$ZED_UPSTREAM/.git" ]; then
-            git -C "$ZED_UPSTREAM" pull --quiet --ff-only --no-tags origin main
-            git -C "$ZED_UPSTREAM" fetch --quiet --no-tags origin 'refs/tags/v*:refs/tags/v*'
-          else
-            git clone --quiet --single-branch --branch main --no-tags https://github.com/zed-industries/zed.git "$ZED_UPSTREAM"
-          fi
+        run: python3 script/sync-upstream.py fetch
 
       - name: Merge into ${{ inputs.branch }}
         id: sync
@@ -117,10 +109,10 @@ jobs:
         if: steps.sync.outputs.changed == 'true'
         run: |
           git push origin "refs/heads/$BRANCH:refs/heads/$BRANCH"
-          # preview/main publish the zed-* release tags they build on
+          # preview/main publish the gpui-v* release tags they build on
           # (retry once: parallel preview/main jobs may race to create the same tags)
           if [ "$BRANCH" = preview ] || [ "$BRANCH" = main ]; then
-            git push origin 'refs/tags/zed-*:refs/tags/zed-*' || git push origin 'refs/tags/zed-*:refs/tags/zed-*'
+            git push origin 'refs/tags/gpui-v*:refs/tags/gpui-v*' || git push origin 'refs/tags/gpui-v*:refs/tags/gpui-v*'
           fi
           {
             echo "$BRANCH: $(git log -1 --format='%h %s' "$BRANCH")"

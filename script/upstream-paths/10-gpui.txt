@@ -1,0 +1,7 @@
+crates/
+assets/fonts/
+LICENSE-APACHE
+clippy.toml
+rustfmt.toml
+rust-toolchain.toml
+.cargo/config.toml
