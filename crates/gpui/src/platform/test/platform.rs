@@ -1,19 +1,19 @@
 use crate::{
-    ActivityGuard, AnyWindowHandle, AppLifecyclePhase, BackgroundExecutor, ClipboardItem,
-    CursorStyle, DevicePixels, DummyKeyboardMapper, ForegroundExecutor, Keymap, OwnedMenu,
-    Platform, PlatformDisplay, PlatformHeadlessRenderer, PlatformKeyboardLayout,
-    PlatformKeyboardMapper, PlatformTextSystem, PromptButton, ScreenCaptureFrame,
-    ScreenCaptureSource, ScreenCaptureStream, SharedString, SourceMetadata, SystemNotification,
-    SystemNotificationResponse, Task, TestDisplay, TestWindow, ThermalState, WindowAppearance,
-    WindowParams, size,
+    ActivityGuard, AnyWindowHandle, AppLifecyclePhase, ClipboardItem, CursorStyle,
+    ForegroundExecutor, Platform, PlatformDisplay, PlatformHeadlessRenderer,
+    PlatformKeyboardLayout, PlatformTextSystem, PromptButton, SharedString, SystemNotification,
+    SystemNotificationResponse, Task, WindowAppearance, WindowParams,
+    platform::test::{TestDisplay, TestWindow},
 };
 #[cfg(any(test, feature = "test-support"))]
 use crate::{DisplayId, NoopTextSystem, PathPromptOptions};
 use anyhow::Result;
-#[cfg(any(test, feature = "test-support"))]
-use collections::VecDeque;
 use futures::channel::oneshot;
 use parking_lot::Mutex;
+#[cfg(target_os = "windows")]
+use smallvec::SmallVec;
+#[cfg(any(test, feature = "test-support"))]
+use std::collections::VecDeque;
 use std::{
     cell::{Cell, RefCell},
     path::{Path, PathBuf},
@@ -28,13 +28,15 @@ use std::{
 /// TestPlatform implements the Platform trait for use in tests.
 pub(crate) struct TestPlatform {
     pub(crate) platform_info: Cell<crate::PlatformInfo>,
-    background_executor: BackgroundExecutor,
     foreground_executor: ForegroundExecutor,
 
     pub(crate) active_window: RefCell<Option<TestWindow>>,
+    pub(crate) menu_command_state:
+        RefCell<Option<Box<dyn FnMut(&dyn crate::Action) -> Option<crate::MenuCommandState>>>>,
     displays: RefCell<Vec<TestDisplay>>,
     displays_changed_callback: RefCell<Option<Box<dyn FnMut()>>>,
     active_cursor: Mutex<CursorStyle>,
+    cursor_visible: Cell<bool>,
     current_clipboard_item: Mutex<Option<ClipboardItem>>,
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     current_primary_item: Mutex<Option<ClipboardItem>>,
@@ -42,11 +44,11 @@ pub(crate) struct TestPlatform {
     current_find_pasteboard_item: Mutex<Option<ClipboardItem>>,
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) prompts: RefCell<TestPrompts>,
-    screen_capture_sources: RefCell<Vec<TestScreenCaptureSource>>,
-    pub opened_url: RefCell<Option<String>>,
+    pub(crate) opened_url: RefCell<Option<String>>,
+    pub(crate) opened_path: RefCell<Option<PathBuf>>,
     pub(crate) system_notifications: RefCell<TestSystemNotifications>,
-    pub text_system: Arc<dyn PlatformTextSystem>,
-    pub expect_restart:
+    pub(crate) text_system: Arc<dyn PlatformTextSystem>,
+    pub(crate) expect_restart:
         RefCell<Option<oneshot::Sender<(Option<PathBuf>, Vec<std::ffi::OsString>)>>>,
     idle_sleep_prevention_count: Arc<AtomicUsize>,
     idle_sleep_prevention_delay: Cell<Duration>,
@@ -54,45 +56,8 @@ pub(crate) struct TestPlatform {
     headless_renderer_factory:
         Option<Box<dyn Fn() -> anyhow::Result<Option<Box<dyn PlatformHeadlessRenderer>>>>>,
     weak: Weak<Self>,
-    menus: RefCell<Vec<OwnedMenu>>,
     pub(crate) app_lifecycle_callback: RefCell<Option<Box<dyn FnMut(AppLifecyclePhase)>>>,
     pub(crate) memory_warning_callback: RefCell<Option<Box<dyn FnMut()>>>,
-}
-
-#[derive(Clone)]
-/// A fake screen capture source, used for testing.
-pub struct TestScreenCaptureSource {}
-
-/// A fake screen capture stream, used for testing.
-pub struct TestScreenCaptureStream {}
-
-impl ScreenCaptureSource for TestScreenCaptureSource {
-    fn metadata(&self) -> Result<SourceMetadata> {
-        Ok(SourceMetadata {
-            id: 0,
-            is_main: None,
-            label: None,
-            resolution: size(DevicePixels(1), DevicePixels(1)),
-        })
-    }
-
-    fn stream(
-        &self,
-        _foreground_executor: &ForegroundExecutor,
-        _frame_callback: Box<dyn Fn(ScreenCaptureFrame) + Send>,
-    ) -> oneshot::Receiver<Result<Box<dyn ScreenCaptureStream>>> {
-        let (tx, rx) = oneshot::channel();
-        let stream = TestScreenCaptureStream {};
-        tx.send(Ok(Box::new(stream) as Box<dyn ScreenCaptureStream>))
-            .ok();
-        rx
-    }
-}
-
-impl ScreenCaptureStream for TestScreenCaptureStream {
-    fn metadata(&self) -> Result<SourceMetadata> {
-        TestScreenCaptureSource {}.metadata()
-    }
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -124,28 +89,26 @@ pub(crate) struct TestPrompts {
 }
 
 impl TestPlatform {
+    pub(super) fn restore_cursor_visibility(&self) {
+        self.cursor_visible.set(true);
+    }
+
     #[cfg(test)]
     pub(crate) fn cursor_style(&self) -> CursorStyle {
         *self.active_cursor.lock()
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub fn new(executor: BackgroundExecutor, foreground_executor: ForegroundExecutor) -> Rc<Self> {
-        Self::with_platform(
-            executor,
-            foreground_executor,
-            Arc::new(NoopTextSystem),
-            None,
-        )
+    pub(crate) fn new(foreground_executor: ForegroundExecutor) -> Rc<Self> {
+        Self::with_platform(foreground_executor, Arc::new(NoopTextSystem), None)
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub fn with_text_system(
-        executor: BackgroundExecutor,
+    pub(crate) fn with_text_system(
         foreground_executor: ForegroundExecutor,
         text_system: Arc<dyn PlatformTextSystem>,
     ) -> Rc<Self> {
-        Self::with_platform(executor, foreground_executor, text_system, None)
+        Self::with_platform(foreground_executor, text_system, None)
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -204,8 +167,7 @@ impl TestPlatform {
         }
     }
 
-    pub fn with_platform(
-        executor: BackgroundExecutor,
+    pub(crate) fn with_platform(
         foreground_executor: ForegroundExecutor,
         text_system: Arc<dyn PlatformTextSystem>,
         headless_renderer_factory: Option<
@@ -240,15 +202,15 @@ impl TestPlatform {
                     _ => { compile_error!("unsupported test platform target") }
                 },
             }),
-            background_executor: executor,
             foreground_executor,
             #[cfg(any(test, feature = "test-support"))]
             prompts: Default::default(),
-            screen_capture_sources: Default::default(),
             active_cursor: Default::default(),
+            cursor_visible: Cell::new(true),
             displays: RefCell::new(vec![TestDisplay::new()]),
             displays_changed_callback: Default::default(),
             active_window: Default::default(),
+            menu_command_state: Default::default(),
             expect_restart: Default::default(),
             current_clipboard_item: Mutex::new(None),
             #[cfg(any(target_os = "linux", target_os = "freebsd"))]
@@ -260,10 +222,10 @@ impl TestPlatform {
             idle_sleep_prevention_fails: Cell::new(false),
             weak: weak.clone(),
             opened_url: Default::default(),
+            opened_path: Default::default(),
             system_notifications: Default::default(),
             text_system,
             headless_renderer_factory,
-            menus: Default::default(),
             app_lifecycle_callback: Default::default(),
             memory_warning_callback: Default::default(),
         })
@@ -343,11 +305,6 @@ impl TestPlatform {
             prompt.msg.clone(),
             prompt.detail.clone().unwrap_or_default(),
         ))
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn set_screen_capture_sources(&self, sources: Vec<TestScreenCaptureSource>) {
-        *self.screen_capture_sources.borrow_mut() = sources;
     }
 
     /// Queues the prompt so a test can later inspect or answer it through
@@ -473,10 +430,6 @@ impl Platform for TestPlatform {
         self.platform_info.get()
     }
 
-    fn background_executor(&self) -> BackgroundExecutor {
-        self.background_executor.clone()
-    }
-
     fn foreground_executor(&self) -> ForegroundExecutor {
         self.foreground_executor.clone()
     }
@@ -489,16 +442,10 @@ impl Platform for TestPlatform {
         Box::new(TestKeyboardLayout)
     }
 
-    fn keyboard_mapper(&self) -> Rc<dyn PlatformKeyboardMapper> {
-        Rc::new(DummyKeyboardMapper)
-    }
-
     fn on_keyboard_layout_change(&self, _: Box<dyn FnMut()>) {}
 
-    fn on_thermal_state_change(&self, _: Box<dyn FnMut()>) {}
-
-    fn thermal_state(&self) -> ThermalState {
-        ThermalState::Nominal
+    fn prevent_app_nap(&self, _reason: &str) -> ActivityGuard {
+        ActivityGuard::noop()
     }
 
     fn prevent_idle_sleep(&self, reason: &str) -> Task<Result<ActivityGuard>> {
@@ -519,7 +466,7 @@ impl Platform for TestPlatform {
         if delay.is_zero() {
             Task::ready(acquire())
         } else {
-            let delay = self.background_executor.timer(delay);
+            let delay = self.foreground_executor.background_executor().timer(delay);
             self.foreground_executor.spawn(async move {
                 delay.await;
                 acquire()
@@ -543,16 +490,30 @@ impl Platform for TestPlatform {
         //
     }
 
+    #[cfg(target_os = "macos")]
+    fn set_activation_policy(&self, _policy: crate::ActivationPolicy) {}
+
+    #[cfg(target_os = "macos")]
     fn hide(&self) {
         unimplemented!()
     }
 
-    fn hide_other_apps(&self) {
-        unimplemented!()
-    }
+    #[cfg(target_os = "macos")]
+    fn hide_other_apps(&self) {}
 
-    fn unhide_other_apps(&self) {
-        unimplemented!()
+    #[cfg(target_os = "macos")]
+    fn unhide_other_apps(&self) {}
+
+    #[cfg(target_os = "windows")]
+    fn perform_dock_menu_action(&self, _action: usize) {}
+
+    #[cfg(target_os = "windows")]
+    fn update_jump_list(
+        &self,
+        _menus: Vec<crate::MenuItem>,
+        _entries: Vec<SmallVec<[PathBuf; 2]>>,
+    ) -> Task<Vec<SmallVec<[PathBuf; 2]>>> {
+        Task::ready(Vec::new())
     }
 
     fn displays(&self) -> Vec<std::rc::Rc<dyn crate::PlatformDisplay>> {
@@ -574,22 +535,11 @@ impl Platform for TestPlatform {
         *self.displays_changed_callback.borrow_mut() = Some(callback);
     }
 
-    fn is_screen_capture_supported(&self) -> bool {
-        true
-    }
-
-    fn screen_capture_sources(
+    fn on_validate_app_menu_command(
         &self,
-    ) -> oneshot::Receiver<Result<Vec<Rc<dyn ScreenCaptureSource>>>> {
-        let (tx, rx) = oneshot::channel();
-        tx.send(Ok(self
-            .screen_capture_sources
-            .borrow()
-            .iter()
-            .map(|source| Rc::new(source.clone()) as Rc<dyn ScreenCaptureSource>)
-            .collect()))
-            .ok();
-        rx
+        callback: Box<dyn FnMut(&dyn crate::Action) -> Option<crate::MenuCommandState>>,
+    ) {
+        self.menu_command_state.replace(Some(callback));
     }
 
     fn active_window(&self) -> Option<crate::AnyWindowHandle> {
@@ -608,14 +558,22 @@ impl Platform for TestPlatform {
             Some(factory) => factory()?,
             None => None,
         };
-        let window = TestWindow::new(
-            handle,
-            params,
-            self.weak.clone(),
-            self.primary_display()
-                .unwrap_or_else(|| Rc::new(TestDisplay::new())),
-            renderer,
-        );
+        let window_bounds = params.window_bounds;
+        let display = params
+            .display_id
+            .and_then(|display_id| {
+                self.displays()
+                    .into_iter()
+                    .find(|display| display.id() == display_id)
+            })
+            .or_else(|| self.primary_display())
+            .unwrap_or_else(|| Rc::new(TestDisplay::new()));
+        let window = TestWindow::new(handle, params, self.weak.clone(), display, renderer);
+        match window_bounds {
+            crate::WindowBounds::Maximized(_) => crate::PlatformWindow::zoom(&window),
+            crate::WindowBounds::Fullscreen(_) => crate::PlatformWindow::toggle_fullscreen(&window),
+            crate::WindowBounds::Windowed(_) => {}
+        }
         Ok(Box::new(window))
     }
 
@@ -698,10 +656,6 @@ impl Platform for TestPlatform {
         unimplemented!()
     }
 
-    fn on_system_sleep(&self, _callback: Box<dyn FnMut()>) {}
-
-    fn on_system_wake(&self, _callback: Box<dyn FnMut()>) {}
-
     fn on_app_lifecycle(&self, callback: Box<dyn FnMut(AppLifecyclePhase)>) {
         *self.app_lifecycle_callback.borrow_mut() = Some(callback);
     }
@@ -751,23 +705,7 @@ impl Platform for TestPlatform {
         self.system_notifications.borrow_mut().response_callback = Some(callback);
     }
 
-    fn set_menus(&self, menus: Vec<crate::Menu>, _keymap: &Keymap) {
-        *self.menus.borrow_mut() = menus.into_iter().map(|menu| menu.owned()).collect()
-    }
-
-    fn get_menus(&self) -> Option<Vec<OwnedMenu>> {
-        Some(self.menus.borrow().clone())
-    }
-
-    fn set_dock_menu(&self, _menu: Vec<crate::MenuItem>, _keymap: &Keymap) {}
-
     fn add_recent_document(&self, _paths: &Path) {}
-
-    fn on_app_menu_action(&self, _callback: Box<dyn FnMut(&dyn crate::Action)>) {}
-
-    fn on_will_open_app_menu(&self, _callback: Box<dyn FnMut()>) {}
-
-    fn on_validate_app_menu_command(&self, _callback: Box<dyn FnMut(&dyn crate::Action) -> bool>) {}
 
     fn app_path(&self) -> Result<std::path::PathBuf> {
         unimplemented!()
@@ -781,10 +719,12 @@ impl Platform for TestPlatform {
         *self.active_cursor.lock() = style;
     }
 
-    fn hide_cursor_until_mouse_moves(&self) {}
+    fn hide_cursor_until_mouse_moves(&self) {
+        self.cursor_visible.set(false);
+    }
 
     fn is_cursor_visible(&self) -> bool {
-        true
+        self.cursor_visible.get()
     }
 
     fn should_auto_hide_scrollbars(&self) -> bool {
@@ -832,19 +772,11 @@ impl Platform for TestPlatform {
     }
 
     fn register_url_scheme(&self, _: &str) -> Task<anyhow::Result<()>> {
-        unimplemented!()
+        Task::ready(Ok(()))
     }
 
-    fn open_with_system(&self, _path: &Path) {
-        unimplemented!()
-    }
-}
-
-impl TestScreenCaptureSource {
-    /// Create a fake screen capture source, for testing.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn new() -> Self {
-        Self {}
+    fn open_with_system(&self, path: &Path) {
+        *self.opened_path.borrow_mut() = Some(path.to_path_buf());
     }
 }
 
@@ -852,10 +784,10 @@ struct TestKeyboardLayout;
 
 impl PlatformKeyboardLayout for TestKeyboardLayout {
     fn id(&self) -> &str {
-        "zed.keyboard.example"
+        "gpui.keyboard.example"
     }
 
     fn name(&self) -> &str {
-        "zed.keyboard.example"
+        "gpui.keyboard.example"
     }
 }

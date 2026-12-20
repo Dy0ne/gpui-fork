@@ -28,13 +28,15 @@ actions!(
         SelectAll,
         Home,
         End,
-        ShowCharacterPalette,
         Paste,
         Cut,
         Copy,
         Quit,
     ]
 );
+
+#[cfg(target_os = "macos")]
+actions!(text_input, [ShowCharacterPalette]);
 
 struct TextInput {
     focus_handle: FocusHandle,
@@ -141,6 +143,7 @@ impl TextInput {
         }
     }
 
+    #[cfg(target_os = "macos")]
     fn show_character_palette(
         &mut self,
         _: &ShowCharacterPalette,
@@ -638,7 +641,7 @@ impl Element for TextElement {
 
 impl Render for TextInput {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
+        let input = div()
             .flex()
             .key_context("TextInput")
             .track_focus(&self.focus_handle(cx))
@@ -651,8 +654,10 @@ impl Render for TextInput {
             .on_action(cx.listener(Self::select_right))
             .on_action(cx.listener(Self::select_all))
             .on_action(cx.listener(Self::home))
-            .on_action(cx.listener(Self::end))
-            .on_action(cx.listener(Self::show_character_palette))
+            .on_action(cx.listener(Self::end));
+        #[cfg(target_os = "macos")]
+        let input = input.on_action(cx.listener(Self::show_character_palette));
+        input
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::copy))
@@ -767,56 +772,62 @@ fn run_example() {
             KeyBinding::new("cmd-x", Cut, None),
             KeyBinding::new("home", Home, None),
             KeyBinding::new("end", End, None),
+            #[cfg(target_os = "macos")]
             KeyBinding::new("ctrl-cmd-space", ShowCharacterPalette, None),
         ]);
 
-        let window = cx
-            .open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    ..Default::default()
-                },
-                |_, cx| {
-                    let text_input = cx.new(|cx| TextInput {
-                        focus_handle: cx.focus_handle(),
-                        content: "".into(),
-                        placeholder: "Type here...".into(),
-                        selected_range: 0..0,
-                        selection_reversed: false,
-                        marked_range: None,
-                        last_layout: None,
-                        last_bounds: None,
-                        is_selecting: false,
-                    });
-                    cx.new(|cx| InputExample {
-                        text_input,
-                        recent_keystrokes: vec![],
-                        focus_handle: cx.focus_handle(),
+        let opening = cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                ..Default::default()
+            },
+            |_, cx| {
+                let text_input = cx.new(|cx| TextInput {
+                    focus_handle: cx.focus_handle(),
+                    content: "".into(),
+                    placeholder: "Type here...".into(),
+                    selected_range: 0..0,
+                    selection_reversed: false,
+                    marked_range: None,
+                    last_layout: None,
+                    last_bounds: None,
+                    is_selecting: false,
+                });
+                cx.new(|cx| InputExample {
+                    text_input,
+                    recent_keystrokes: vec![],
+                    focus_handle: cx.focus_handle(),
+                })
+            },
+        );
+        cx.spawn(async move |cx| {
+            let window = opening.await?;
+            cx.update(|cx| {
+                let view = window.update(cx, |_, _, cx| cx.entity())?;
+                cx.observe_keystrokes(move |ev, _, cx| {
+                    view.update(cx, |view, cx| {
+                        view.recent_keystrokes.push(ev.keystroke.clone());
+                        cx.notify();
                     })
-                },
-            )
-            .unwrap();
-        let view = window.update(cx, |_, _, cx| cx.entity()).unwrap();
-        cx.observe_keystrokes(move |ev, _, cx| {
-            view.update(cx, |view, cx| {
-                view.recent_keystrokes.push(ev.keystroke.clone());
-                cx.notify();
-            })
-        })
-        .detach();
-        cx.on_keyboard_layout_change({
-            move |cx| {
-                window.update(cx, |_, _, cx| cx.notify()).ok();
-            }
-        })
-        .detach();
+                })
+                .detach();
+                cx.on_keyboard_layout_change(move |cx| {
+                    if let Err(error) = window.update(cx, |_, _, cx| cx.notify()) {
+                        log::error!(
+                            "Failed to notify window after keyboard layout change: {error:#}"
+                        );
+                    }
+                })
+                .detach();
 
-        window
-            .update(cx, |view, window, cx| {
-                window.focus(&view.text_input.focus_handle(cx), cx);
-                cx.activate(true);
+                window.update(cx, |view, window, cx| {
+                    window.focus(&view.text_input.focus_handle(cx), cx);
+                    cx.activate(true);
+                })?;
+                anyhow::Ok(())
             })
-            .unwrap();
+        })
+        .detach_and_log_err(cx);
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
     });
@@ -834,7 +845,8 @@ pub fn start() {
     run_example();
 }
 
-#[cfg(all(test, feature = "test-support"))]
+#[cfg(test)]
+#[cfg(feature = "test-support")]
 mod tests {
     use super::*;
     use gpui::TestAppContext;
