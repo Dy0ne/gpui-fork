@@ -6,6 +6,9 @@ publish.workspace = true
 description = "Liquid glass demo for GPUI's backdrop layers"
 license = "Apache-2.0"
 
+[features]
+runtime_shaders = ["gpui_platform/runtime_shaders"]
+
 [dependencies]
 # by path rather than the workspace entries, which turn GPUI's default features off
 gpui = { path = "../../crates/gpui" }

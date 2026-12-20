@@ -199,16 +199,13 @@ impl AsyncApp {
     pub fn open_window<V>(
         &self,
         options: crate::WindowOptions,
-        build_root_view: impl FnOnce(&mut Window, &mut App) -> Entity<V>,
-    ) -> Result<WindowHandle<V>>
+        build_root_view: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
+    ) -> Task<Result<WindowHandle<V>>>
     where
         V: 'static + Render,
     {
         let app = self.app();
         let mut lock = app.borrow_mut();
-        if lock.quitting {
-            bail!("app is quitting");
-        }
         lock.open_window(options, build_root_view)
     }
 
@@ -222,7 +219,7 @@ impl AsyncApp {
     {
         let mut cx = self.clone();
         self.foreground_executor
-            .spawn(async move { f(&mut cx).await }.boxed_local())
+            .spawn_boxed(async move { f(&mut cx).await }.boxed_local())
     }
 
     /// Determine whether global state of the specified type has been assigned.
@@ -369,7 +366,7 @@ impl AsyncWindowContext {
     {
         let mut cx = self.clone();
         self.foreground_executor
-            .spawn(async move { f(&mut cx).await }.boxed_local())
+            .spawn_boxed(async move { f(&mut cx).await }.boxed_local())
     }
 
     /// Present a platform dialog.

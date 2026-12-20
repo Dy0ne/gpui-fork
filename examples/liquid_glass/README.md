@@ -5,6 +5,7 @@ A complete demo of this fork's backdrop layers (`Styled::backdrop`): draggable "
 ```sh
 cargo run -p liquid_glass --release
 LIQUID_GLASS=cpu cargo run -p liquid_glass --release   # start on the CPU renderer
+cargo run -p liquid_glass --features runtime_shaders  # macOS without the Metal compiler
 ```
 
 The demo crate is built at `opt-level = 3` even in dev builds (`[package.metadata.profile.dev]` in its `Cargo.toml`), because the CPU renderer shades every glass pixel each frame and drops to a few fps unoptimized. `--release` is optional.
@@ -14,7 +15,7 @@ The demo crate is built at `opt-level = 3` even in dev builds (`[package.metadat
 - **Metal** (default on macOS and iOS): each panel is a div with `.backdrop(blur, BackdropEffect::LiquidGlass(..))`. The GPU blurs and refracts everything painted behind the glass, including text and other panels, at almost no CPU cost.
 - **CPU** (every other platform, and for comparison): without backdrop layers GPUI has no backdrop filter, user shaders or render-to-texture, so the glass is rendered on the CPU from the scene description and uploaded as an image every frame. It only refracts the scene shapes, not text or other panels.
 
-Both draw the same optics. If you change them, change `render_glass` in `src/glass.rs` and `liquid_glass` in `crates/gpui_apple/src/metal_renderer/backdrop.metal` together.
+Both draw the same optics. If you change them, change `render_glass` in `src/glass.rs` and `liquid_glass` in `crates/gpui_renderer_metal/src/metal_renderer/backdrop.metal` together.
 
 ## Layout
 

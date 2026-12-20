@@ -1,4 +1,5 @@
-use collections::HashMap;
+use gpui_util::collections::FxHashMap;
+use std::rc::Rc;
 
 use crate::{KeybindingKeystroke, Keystroke};
 
@@ -8,6 +9,11 @@ pub trait PlatformKeyboardLayout {
     fn id(&self) -> &str;
     /// Get the keyboard layout display name
     fn name(&self) -> &str;
+
+    /// Builds the key mapper GPUI caches for the lifetime of this layout.
+    fn mapper(&self) -> Rc<dyn PlatformKeyboardMapper> {
+        Rc::new(DummyKeyboardMapper)
+    }
 }
 
 /// A trait for platform-specific keyboard mappings
@@ -20,7 +26,7 @@ pub trait PlatformKeyboardMapper {
     ) -> KeybindingKeystroke;
     /// Get the key equivalents for the current keyboard layout,
     /// only used on macOS
-    fn get_key_equivalents(&self) -> Option<&HashMap<char, char>>;
+    fn get_key_equivalents(&self) -> Option<&FxHashMap<char, char>>;
 }
 
 /// A dummy implementation of the platform keyboard mapper
@@ -35,7 +41,7 @@ impl PlatformKeyboardMapper for DummyKeyboardMapper {
         KeybindingKeystroke::from_keystroke(keystroke)
     }
 
-    fn get_key_equivalents(&self) -> Option<&HashMap<char, char>> {
+    fn get_key_equivalents(&self) -> Option<&FxHashMap<char, char>> {
         None
     }
 }

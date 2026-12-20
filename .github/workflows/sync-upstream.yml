@@ -1,6 +1,6 @@
-# Merge Zed into the channel branches (see script/sync-upstream.py):
-#   hourly       nightly <- Zed main
-#   daily        preview <- newest -pre tag
+# Merge GPUI into the channel branches (see script/sync-upstream.py):
+#   hourly       nightly <- GPUI main
+#   daily        preview <- newest -pre tag, when available
 #   every 3 days main <- newest stable tag
 #   manual only  experimental <- nightly, liquid-glass <- experimental (the fork's own branches:
 #                merge when ready, by dispatching this workflow or with a local `update`)
