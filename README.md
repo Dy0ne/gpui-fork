@@ -68,7 +68,7 @@ Cargo only applies `[patch.crates-io]` at the workspace root. If the revision yo
 
 On `experimental` and `liquid-glass`, GPUI has backdrop layers. `Styled::backdrop(blur, effect)` takes everything painted behind an element, blurs it and draws it back inside the element's rounded corners through a `BackdropEffect`, so the glass refracts text, images and other glass too:
 
-```rust
+```rust,ignore
 use gpui::{BackdropEffect, LiquidGlass, div, hsla, prelude::*, px};
 
 div()
@@ -96,7 +96,7 @@ cargo run -p liquid_glass --release
 LIQUID_GLASS=cpu cargo run -p liquid_glass --release   # start on the CPU renderer
 ```
 
-The rest of this README is GPUI's own documentation (`crates/gpui/README.md`), with the install snippet and links adjusted for this repo.
+The introduction below is adapted from GPUI's documentation. See [upstream GPUI](https://github.com/zed-industries/gpui) for the latest guides.
 
 ---
 
